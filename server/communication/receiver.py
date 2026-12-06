@@ -13,7 +13,8 @@ class FrameMessage:
 
     frame_id: str
     metadata: dict[str, object]
-    frame: np.ndarray
+    left_frame: np.ndarray
+    right_frame: np.ndarray
 
 
 def receive_exact(conn: socket.socket, size: int) -> bytearray:
@@ -45,8 +46,14 @@ def receive_frame(conn: socket.socket) -> FrameMessage:
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ValueError("Metadata nu este JSON UTF-8 valid") from error
 
+    left_length = metadata.get("left_length")
+    right_length = metadata.get("right_length")
+    left_width = metadata.get("left_width")
+    left_height = metadata.get("left_height")
+    right_width = metadata.get("right_width")
+    right_height = metadata.get("right_height")
     image_length = packet_length - 4 - metadata_length
-    if not 0 < image_length <= MAX_FRAME_BYTES:
+    if not 0 < image_length <= MAX_FRAME_BYTES * 2:
         raise ValueError(f"Lungime JPEG invalida: {image_length}")
 
     if not isinstance(metadata, dict):
@@ -59,19 +66,30 @@ def receive_frame(conn: socket.socket) -> FrameMessage:
             not metadata["capture_timestamp"] or
             not isinstance(metadata.get("camera_id"), str) or
             not metadata["camera_id"] or
-            type(metadata.get("width")) is not int or metadata["width"] <= 0 or
-            type(metadata.get("height")) is not int or metadata["height"] <= 0):
+            type(left_width) is not int or left_width <= 0 or
+            type(left_height) is not int or left_height <= 0 or
+            type(right_width) is not int or right_width <= 0 or
+            type(right_height) is not int or right_height <= 0 or
+            type(left_length) is not int or not 0 < left_length <= MAX_FRAME_BYTES or
+            type(right_length) is not int or not 0 < right_length <= MAX_FRAME_BYTES or
+            left_length + right_length != image_length):
         raise ValueError("Metadata cadru invalida sau incompleta")
 
-    payload = receive_exact(conn, image_length)
-    frame = cv2.imdecode(
-        np.frombuffer(payload, dtype=np.uint8),
+    left_payload = receive_exact(conn, left_length)
+    right_payload = receive_exact(conn, right_length)
+    left_frame = cv2.imdecode(
+        np.frombuffer(left_payload, dtype=np.uint8),
+        cv2.IMREAD_COLOR,
+    )
+    right_frame = cv2.imdecode(
+        np.frombuffer(right_payload, dtype=np.uint8),
         cv2.IMREAD_COLOR,
     )
 
-    if frame is None:
-        raise ValueError("Datele primite nu reprezinta o imagine valida")
-    if frame.shape[1] != metadata["width"] or frame.shape[0] != metadata["height"]:
+    if left_frame is None or right_frame is None:
+        raise ValueError("Datele primite nu reprezinta imagini valide")
+    if (left_frame.shape[1] != left_width or left_frame.shape[0] != left_height or
+            right_frame.shape[1] != right_width or right_frame.shape[0] != right_height):
         raise ValueError("Dimensiunile JPEG nu corespund metadata-ului")
 
-    return FrameMessage(frame_id=frame_id, metadata=metadata, frame=frame)
+    return FrameMessage(frame_id=frame_id, metadata=metadata, left_frame=left_frame, right_frame=right_frame)

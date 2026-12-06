@@ -5,6 +5,7 @@ using Meta.XR;
 using Meta.XR.Samples;
 using UnityEngine;
 using UnityEngine.Assertions;
+using UnityEngine.Serialization;
 using UnityEngine.UI;
 
 namespace PassthroughCameraSamples.CameraViewer
@@ -13,9 +14,12 @@ namespace PassthroughCameraSamples.CameraViewer
     public class CameraViewerManager : MonoBehaviour
     {
         [SerializeField] private PassthroughCameraAccess m_cameraAccess;
+        [SerializeField] private PassthroughCameraAccess m_rightCameraAccess;
         [SerializeField] private Text m_debugText;
         [SerializeField] private RawImage m_image;
-        [SerializeField] private TextRegionOverlayRenderer m_overlayRenderer;
+        [FormerlySerializedAs("m_overlayRenderer")]
+        [SerializeField] private TextRegionOverlayRenderer m_leftOverlayRenderer;
+        [SerializeField] private TextRegionOverlayRenderer m_rightOverlayRenderer;
 
         private PassthroughTcpSender m_tcpSender;
         private bool m_hasDisplayedFrameId;
@@ -58,7 +62,8 @@ namespace PassthroughCameraSamples.CameraViewer
 
             m_hasDisplayedFrameId = true;
             m_lastDisplayedFrameId = frame.FrameId;
-            m_overlayRenderer?.ApplyFrame(frame);
+            m_leftOverlayRenderer?.ApplyFrame(frame);
+            m_rightOverlayRenderer?.ApplyFrame(frame);
         }
 
         private IEnumerator Start()
@@ -67,12 +72,25 @@ namespace PassthroughCameraSamples.CameraViewer
             Assert.IsNotNull(supportedResolutions, nameof(supportedResolutions));
             Debug.Log($"PassthroughCameraAccess.GetSupportedResolutions(): {string.Join(", ", supportedResolutions)}");
 
-            while (!m_cameraAccess.IsPlaying)
+            if (m_cameraAccess == null || m_rightCameraAccess == null)
+            {
+                Debug.LogError("[CameraViewer] Left/Right Camera Access trebuie asignate in Inspector.");
+                yield break;
+            }
+
+            while (!m_cameraAccess.IsPlaying || !m_rightCameraAccess.IsPlaying)
             {
                 yield return null;
             }
             // Pastreaza RawImage legat de textura locala, actualizata de API-ul camerei.
             m_image.texture = m_cameraAccess.GetTexture();
+            var shader = Resources.Load<Shader>("StereoEyeRawImage");
+            if (shader != null)
+            {
+                var mat = new Material(shader);
+                mat.SetTexture("_RightTex", m_rightCameraAccess.GetTexture());
+                m_image.material = mat;
+            }
         }
 
         private void Update()
@@ -82,7 +100,11 @@ namespace PassthroughCameraSamples.CameraViewer
                 : "No permission granted.";
 
             if (m_cameraAccess != null && m_cameraAccess.IsPlaying)
-                m_overlayRenderer?.UpdateCameraPose(m_cameraAccess.GetCameraPose());
+            {
+                Pose cameraPose = m_cameraAccess.GetCameraPose();
+                m_leftOverlayRenderer?.UpdateCameraPose(cameraPose);
+                m_rightOverlayRenderer?.UpdateCameraPose(cameraPose);
+            }
 
             if (m_tcpSender == null)
                 return;

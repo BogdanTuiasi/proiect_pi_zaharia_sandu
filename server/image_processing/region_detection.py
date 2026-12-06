@@ -2,12 +2,13 @@ from uuid import uuid4
 from time import monotonic
 import numpy as np
 from . import ocr
-from .optical_flow import optical_flow
+from .optical_flow import left_optical_flow, right_optical_flow
 from .region import Region
 from .tracking import match_polygons
 import image_processing.adaptive_preprocessing as ap
 
-regions: dict[str, Region] = {}
+left_regions: dict[str, Region] = {}
+right_regions: dict[str, Region] = {}
 _recognition_count_this_second = 0
 _recognition_per_second_total = 0
 _recognition_seconds = 0
@@ -36,10 +37,15 @@ def report_text_recognition_rate(recognition_count: int) -> None:
         _recognition_window_started = now
 
 def reset_regions():
-    regions.clear()
-    optical_flow.reset()
+    left_regions.clear()
+    right_regions.clear()
+    left_optical_flow.reset()
+    right_optical_flow.reset()
 
-def proc(image: np.ndarray) -> list[dict]:
+def proc(image: np.ndarray, is_left: bool = True) -> list[dict]:
+    regions = left_regions if is_left else right_regions
+    optical_flow = left_optical_flow if is_left else right_optical_flow
+
     processed_image = ap.adaptive_preprocessing(image)
 
     # Mutam poligoanele vechi odata cu camera inainte sa facem matching-ul
