@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading.Tasks;
 using Meta.XR;
 using UnityEngine;
+using UnityEngine.Serialization;
 
 //Format pachete trimise intre Unity si server:
 //
@@ -20,7 +21,9 @@ using UnityEngine;
 public class PassthroughTcpSender : MonoBehaviour
 {
     [Header("Camera")]
-    [SerializeField] private PassthroughCameraAccess cameraAccess;
+    [FormerlySerializedAs("cameraAccess")]
+    [SerializeField] private PassthroughCameraAccess leftCameraAccess;
+    [SerializeField] private PassthroughCameraAccess rightCameraAccess;
 
     [Header("Server")]
     //pentru conexiune wifi
@@ -36,7 +39,7 @@ public class PassthroughTcpSender : MonoBehaviour
 
     private const int MaxFrameBytes = 20_000_000;
     private const int MaxMetadataBytes = 65_536;
-    private const int MaxPacketBytes = sizeof(uint) + MaxMetadataBytes + MaxFrameBytes;
+    private const int MaxPacketBytes = sizeof(uint) + MaxMetadataBytes + MaxFrameBytes * 2;
     // A single request acts as the processing slot/credit. Frames captured while
     // it is occupied remain local and are not queued for stale server processing.
     private const int MaxPendingFrames = 1;
@@ -57,9 +60,14 @@ public class PassthroughTcpSender : MonoBehaviour
         public string frame_id;
         public string capture_timestamp;
         public string camera_id;
-        public int width;
-        public int height;
-        public RegionMetadata[] regions;
+        public int left_width;
+        public int left_height;
+        public int right_width;
+        public int right_height;
+        public int left_length;
+        public int right_length;
+        public RegionMetadata[] left_regions;
+        public RegionMetadata[] right_regions;
     }
 
     [Serializable]
@@ -84,8 +92,10 @@ public class PassthroughTcpSender : MonoBehaviour
     {
         public string CaptureTimestamp;
         public string CameraId;
-        public int Width;
-        public int Height;
+        public int LeftWidth;
+        public int LeftHeight;
+        public int RightWidth;
+        public int RightHeight;
         public Pose CameraPose;
     }
 
@@ -94,27 +104,36 @@ public class PassthroughTcpSender : MonoBehaviour
         public ulong FrameId { get; }
         public string CaptureTimestamp { get; }
         public string CameraId { get; }
-        public int Width { get; }
-        public int Height { get; }
+        public int LeftWidth { get; }
+        public int LeftHeight { get; }
+        public int RightWidth { get; }
+        public int RightHeight { get; }
         public Pose CameraPose { get; }
-        public RegionMetadata[] Regions { get; }
+        public RegionMetadata[] LeftRegions { get; }
+        public RegionMetadata[] RightRegions { get; }
 
         public MatchedFrame(
             ulong frameId,
             string captureTimestamp,
             string cameraId,
-            int width,
-            int height,
+            int leftWidth,
+            int leftHeight,
+            int rightWidth,
+            int rightHeight,
             Pose cameraPose,
-            RegionMetadata[] regions)
+            RegionMetadata[] leftRegions,
+            RegionMetadata[] rightRegions)
         {
             FrameId = frameId;
             CaptureTimestamp = captureTimestamp;
             CameraId = cameraId;
-            Width = width;
-            Height = height;
+            LeftWidth = leftWidth;
+            LeftHeight = leftHeight;
+            RightWidth = rightWidth;
+            RightHeight = rightHeight;
             CameraPose = cameraPose;
-            Regions = regions;
+            LeftRegions = leftRegions;
+            RightRegions = rightRegions;
         }
     }
 
@@ -126,7 +145,8 @@ public class PassthroughTcpSender : MonoBehaviour
 
     private TcpClient client;
     private NetworkStream stream;
-    private Texture2D image;
+    private Texture2D leftImage;
+    private Texture2D rightImage;
     private readonly Dictionary<ulong, PendingFrame> pendingFrames = new();
 
     private bool sending;
@@ -144,10 +164,10 @@ public class PassthroughTcpSender : MonoBehaviour
     {
         Debug.Log($"[TCP] Sender pornit pe '{gameObject.name}'.");
 
-        if (cameraAccess == null)
+        if (leftCameraAccess == null || rightCameraAccess == null)
         {
             Debug.LogError(
-                "[TCP] Camera Access nu este asignat in Inspector.");
+                "[TCP] Camerele Left/Right Camera Access nu sunt asignate in Inspector.");
             enabled = false;
             return;
         }
@@ -220,10 +240,10 @@ public class PassthroughTcpSender : MonoBehaviour
 
     private async void Update()
     {
-        if (stream == null || sending || cameraAccess == null)
+        if (stream == null || sending || leftCameraAccess == null || rightCameraAccess == null)
             return;
 
-        if (!cameraAccess.IsPlaying)
+        if (!leftCameraAccess.IsPlaying || !rightCameraAccess.IsPlaying)
         {
             if (Time.unscaledTime >= nextWaitingLog)
             {
@@ -237,7 +257,7 @@ public class PassthroughTcpSender : MonoBehaviour
 
         if (!cameraReadyLogged)
         {
-            var resolution = cameraAccess.CurrentResolution;
+            var resolution = leftCameraAccess.CurrentResolution;
 
             Debug.Log(
                 $"[TCP] Camera este pregatita: " +
@@ -246,7 +266,7 @@ public class PassthroughTcpSender : MonoBehaviour
             cameraReadyLogged = true;
         }
 
-        if (!cameraAccess.IsUpdatedThisFrame ||
+        if (!leftCameraAccess.IsUpdatedThisFrame ||
             Time.unscaledTime < nextFrame)
             return;
 
@@ -268,30 +288,13 @@ public class PassthroughTcpSender : MonoBehaviour
 
         try
         {
-            var size = cameraAccess.CurrentResolution;
-            DateTime captureTimestamp = cameraAccess.Timestamp;
-            Pose cameraPose = cameraAccess.GetCameraPose();
-            string cameraId = cameraAccess.CameraPosition.ToString().ToLowerInvariant();
+            DateTime captureTimestamp = leftCameraAccess.Timestamp;
+            Pose cameraPose = leftCameraAccess.GetCameraPose();
+            string cameraId = leftCameraAccess.CameraPosition.ToString().ToLowerInvariant();
 
-            if (image == null ||
-                image.width != size.x ||
-                image.height != size.y)
-            {
-                if (image != null)
-                    Destroy(image);
+            byte[] leftJpg = EncodeEye(leftCameraAccess, ref leftImage, out var leftSize);
+            byte[] rightJpg = EncodeEye(rightCameraAccess, ref rightImage, out var rightSize);
 
-                image = new Texture2D(
-                    size.x,
-                    size.y,
-                    TextureFormat.RGBA32,
-                    false);
-            }
-
-            // Memoria returnata de GetColors apartine API-ului.
-            image.SetPixelData(cameraAccess.GetColors(), 0);
-            image.Apply(false);
-
-            byte[] jpg = image.EncodeToJPG(jpegQuality);
             ulong frameId = nextFrameId++;
 
             var metadata = new FrameMetadata
@@ -300,18 +303,20 @@ public class PassthroughTcpSender : MonoBehaviour
                 frame_id = frameId.ToString(CultureInfo.InvariantCulture),
                 capture_timestamp = captureTimestamp.ToString("O", CultureInfo.InvariantCulture),
                 camera_id = cameraId,
-                width = size.x,
-                height = size.y
+                left_width = leftSize.x,
+                left_height = leftSize.y,
+                right_width = rightSize.x,
+                right_height = rightSize.y,
+                left_length = leftJpg.Length,
+                right_length = rightJpg.Length
             };
             byte[] metadataBytes = Encoding.UTF8.GetBytes(JsonUtility.ToJson(metadata));
 
-            if (jpg.Length == 0 || jpg.Length > MaxFrameBytes)
-                throw new InvalidDataException($"Dimensiune JPEG invalida: {jpg.Length}");
             if (metadataBytes.Length == 0 || metadataBytes.Length > MaxMetadataBytes)
                 throw new InvalidDataException($"Dimensiune metadata invalida: {metadataBytes.Length}");
 
-            // Packet: [packet length][metadata length][UTF-8 JSON][JPEG], lengths are big-endian.
-            int packetLength = sizeof(uint) + metadataBytes.Length + jpg.Length;
+            // Packet: [packet length][metadata length][UTF-8 JSON][JPEG left][JPEG right], lengths are big-endian.
+            int packetLength = sizeof(uint) + metadataBytes.Length + leftJpg.Length + rightJpg.Length;
             byte[] header = new byte[sizeof(uint) * 2];
             WriteUInt32BigEndian(header, 0, (uint)packetLength);
             WriteUInt32BigEndian(header, sizeof(uint), (uint)metadataBytes.Length);
@@ -321,8 +326,10 @@ public class PassthroughTcpSender : MonoBehaviour
             {
                 CaptureTimestamp = metadata.capture_timestamp,
                 CameraId = cameraId,
-                Width = size.x,
-                Height = size.y,
+                LeftWidth = leftSize.x,
+                LeftHeight = leftSize.y,
+                RightWidth = rightSize.x,
+                RightHeight = rightSize.y,
                 CameraPose = cameraPose
             });
 
@@ -330,7 +337,8 @@ public class PassthroughTcpSender : MonoBehaviour
 
             await output.WriteAsync(header, 0, header.Length);
             await output.WriteAsync(metadataBytes, 0, metadataBytes.Length);
-            await output.WriteAsync(jpg, 0, jpg.Length);
+            await output.WriteAsync(leftJpg, 0, leftJpg.Length);
+            await output.WriteAsync(rightJpg, 0, rightJpg.Length);
 
             if (destroyed)
                 return;
@@ -340,14 +348,14 @@ public class PassthroughTcpSender : MonoBehaviour
             if (sentFrames == 1)
             {
                 Debug.Log(
-                    $"[TCP] Primul cadru trimis: ID {frameId}, {jpg.Length} bytes.");
+                    $"[TCP] Primul cadru trimis: ID {frameId}, {leftJpg.Length + rightJpg.Length} bytes.");
             }
 
             if (Time.unscaledTime >= nextStatsLog)
             {
                 Debug.Log(
                     $"[TCP] Total cadre trimise: {sentFrames}. " +
-                    $"Ultimul JPEG: {jpg.Length} bytes.");
+                    $"Ultimul JPEG: L={leftJpg.Length}, R={rightJpg.Length} bytes.");
 
                 nextStatsLog = Time.unscaledTime + 5f;
             }
@@ -363,6 +371,33 @@ public class PassthroughTcpSender : MonoBehaviour
         {
             sending = false;
         }
+    }
+
+    private byte[] EncodeEye(PassthroughCameraAccess camera, ref Texture2D eyeImage, out Vector2Int size)
+    {
+        size = camera.CurrentResolution;
+        if (eyeImage == null ||
+            eyeImage.width != size.x ||
+            eyeImage.height != size.y)
+        {
+            if (eyeImage != null)
+                Destroy(eyeImage);
+
+            eyeImage = new Texture2D(
+                size.x,
+                size.y,
+                TextureFormat.RGBA32,
+                false);
+        }
+
+        // Memoria returnata de GetColors apartine API-ului.
+        eyeImage.SetPixelData(camera.GetColors(), 0);
+        eyeImage.Apply(false);
+
+        byte[] jpg = eyeImage.EncodeToJPG(jpegQuality);
+        if (jpg.Length == 0 || jpg.Length > MaxFrameBytes)
+            throw new InvalidDataException($"Dimensiune JPEG invalida: {jpg.Length}");
+        return jpg;
     }
 
     private static async Task ReadExactAsync(NetworkStream input, byte[] buffer)
@@ -411,7 +446,9 @@ public class PassthroughTcpSender : MonoBehaviour
                 FrameMetadata metadata = JsonUtility.FromJson<FrameMetadata>(metadataJson);
                 if (metadata == null || metadata.type != "processing_result" ||
                     string.IsNullOrEmpty(metadata.capture_timestamp) ||
-                    string.IsNullOrEmpty(metadata.camera_id) || metadata.width <= 0 || metadata.height <= 0 ||
+                    string.IsNullOrEmpty(metadata.camera_id) ||
+                    metadata.left_width <= 0 || metadata.left_height <= 0 ||
+                    metadata.right_width <= 0 || metadata.right_height <= 0 ||
                     !ulong.TryParse(metadata.frame_id, NumberStyles.None, CultureInfo.InvariantCulture, out ulong frameId))
                     throw new InvalidDataException("Metadata rezultat invalida.");
 
@@ -433,7 +470,8 @@ public class PassthroughTcpSender : MonoBehaviour
                         metadata.capture_timestamp,
                         StringComparison.Ordinal) ||
                     !string.Equals(pendingFrame.CameraId, metadata.camera_id, StringComparison.Ordinal) ||
-                    pendingFrame.Width != metadata.width || pendingFrame.Height != metadata.height)
+                    pendingFrame.LeftWidth != metadata.left_width || pendingFrame.LeftHeight != metadata.left_height ||
+                    pendingFrame.RightWidth != metadata.right_width || pendingFrame.RightHeight != metadata.right_height)
                 {
                     throw new InvalidDataException($"Contextul raspunsului nu corespunde cadrului {frameId}.");
                 }
@@ -444,10 +482,13 @@ public class PassthroughTcpSender : MonoBehaviour
                     frameId,
                     pendingFrame.CaptureTimestamp,
                     pendingFrame.CameraId,
-                    pendingFrame.Width,
-                    pendingFrame.Height,
+                    pendingFrame.LeftWidth,
+                    pendingFrame.LeftHeight,
+                    pendingFrame.RightWidth,
+                    pendingFrame.RightHeight,
                     pendingFrame.CameraPose,
-                    metadata.regions ?? Array.Empty<RegionMetadata>());
+                    metadata.left_regions ?? Array.Empty<RegionMetadata>(),
+                    metadata.right_regions ?? Array.Empty<RegionMetadata>());
                 FrameReceived?.Invoke(ReceivedFrame);
 
                 if (firstFrame)
@@ -495,8 +536,10 @@ public class PassthroughTcpSender : MonoBehaviour
         destroyed = true;
         CloseConnection();
 
-        if (image != null)
-            Destroy(image);
+        if (leftImage != null)
+            Destroy(leftImage);
+        if (rightImage != null)
+            Destroy(rightImage);
 
     }
 }

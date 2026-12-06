@@ -9,6 +9,7 @@ using UnityEngine.UI;
 /// </summary>
 public sealed class TextRegionOverlayRenderer : MonoBehaviour
 {
+    [SerializeField] private bool isLeft = true;
     [SerializeField, Min(0f)] private float maxCameraTranslationMeters = 0.05f;
     [SerializeField, Range(0f, 45f)] private float maxCameraRotationDegrees = 5f;
 
@@ -20,6 +21,7 @@ public sealed class TextRegionOverlayRenderer : MonoBehaviour
 
     private readonly Dictionary<string, OverlayEntry> overlays = new();
     private RectTransform overlayRoot;
+    private Material eyeMaterial;
     private Pose sourcePose;
     private bool hasSourcePose;
     private bool invalidatedByMotion;
@@ -28,6 +30,12 @@ public sealed class TextRegionOverlayRenderer : MonoBehaviour
     private void Awake()
     {
         overlayRoot = transform as RectTransform;
+        var shader = Resources.Load<Shader>("StereoEyeUI");
+        if (shader != null)
+        {
+            eyeMaterial = new Material(shader);
+            eyeMaterial.SetFloat("_EyeIndex", isLeft ? 0f : 1f);
+        }
     }
 
     public void ApplyFrame(PassthroughTcpSender.MatchedFrame frame)
@@ -40,8 +48,12 @@ public sealed class TextRegionOverlayRenderer : MonoBehaviour
         hasSourcePose = true;
         invalidatedByMotion = false;
 
+        var regions = isLeft ? frame.LeftRegions : frame.RightRegions;
+        int width = isLeft ? frame.LeftWidth : frame.RightWidth;
+        int height = isLeft ? frame.LeftHeight : frame.RightHeight;
+
         var present = new HashSet<string>();
-        foreach (PassthroughTcpSender.RegionMetadata region in frame.Regions)
+        foreach (PassthroughTcpSender.RegionMetadata region in regions)
         {
             if (region == null || string.IsNullOrEmpty(region.region_id) ||
                 string.IsNullOrWhiteSpace(region.translation) ||
@@ -51,7 +63,7 @@ public sealed class TextRegionOverlayRenderer : MonoBehaviour
             present.Add(region.region_id);
             OverlayEntry entry = GetOrCreate(region.region_id);
             entry.Label.text = region.translation;
-            Position(entry.Rect, region.polygon, frame.Width, frame.Height);
+            Position(entry.Rect, region.polygon, width, height);
         }
 
         var staleIds = new List<string>();
@@ -109,6 +121,8 @@ public sealed class TextRegionOverlayRenderer : MonoBehaviour
         var background = rootObject.GetComponent<Image>();
         background.color = new Color(0f, 0f, 0f, 0.78f);
         background.raycastTarget = false;
+        if (eyeMaterial != null)
+            background.material = eyeMaterial;
 
         var labelObject = new GameObject(
             "Label",
@@ -132,6 +146,8 @@ public sealed class TextRegionOverlayRenderer : MonoBehaviour
         label.horizontalOverflow = HorizontalWrapMode.Wrap;
         label.verticalOverflow = VerticalWrapMode.Truncate;
         label.raycastTarget = false;
+        if (eyeMaterial != null)
+            label.material = eyeMaterial;
 
         var created = new OverlayEntry
         {
@@ -191,5 +207,10 @@ public sealed class TextRegionOverlayRenderer : MonoBehaviour
             Destroy(entry.Rect.gameObject);
     }
 
-    private void OnDestroy() => ClearOverlays();
+    private void OnDestroy()
+    {
+        ClearOverlays();
+        if (eyeMaterial != null)
+            Destroy(eyeMaterial);
+    }
 }

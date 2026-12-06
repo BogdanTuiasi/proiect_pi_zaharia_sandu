@@ -35,15 +35,17 @@ def run_server(
                             # frame este o imagine OpenCV in format BGR
                             # (albastru pe primul canal, nu RGB).
                             frame_message = receive_frame(conn)
-                            regions = process_frame(frame_message.frame)
+                            left_regions = process_frame(frame_message.left_frame, is_left=True)
+                            right_regions = process_frame(frame_message.right_frame, is_left=False)
                             result_metadata = {
                                 **frame_message.metadata,
                                 "type": "processing_result",
-                                "regions": regions,
+                                "left_regions": left_regions,
+                                "right_regions": right_regions,
                             }
 
                             send_processing_result(conn, result_metadata)
-                            cv2.imshow("Quest camera", frame_message.frame)
+                            cv2.imshow("Quest camera", frame_message.left_frame)
 
                             if cv2.waitKey(1) == 27:
                                 return

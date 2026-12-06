@@ -72,7 +72,8 @@ class OpticalFlow:
         return M_full
 
 
-optical_flow = OpticalFlow()
+left_optical_flow = OpticalFlow()
+right_optical_flow = OpticalFlow()
 
 
 # Aplica matricea de transformare pe colturile unui poligon
